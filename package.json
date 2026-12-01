@@ -1,0 +1,58 @@
+{
+  "name": "prompt-diff",
+  "version": "0.1.0",
+  "description": "Git-friendly prompt regression testing: diff LLM outputs, assertions and cost between a base ref and your working tree.",
+  "type": "module",
+  "license": "Apache-2.0",
+  "author": "Anand Mishra",
+  "keywords": [
+    "llm",
+    "prompt",
+    "regression",
+    "testing",
+    "evals",
+    "git",
+    "github-action"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "prompt-diff": "dist/cli.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "action.yml",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "prepack": "npm run build"
+  },
+  "dependencies": {
+    "yaml": "^2.8.1"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.1",
+    "@types/node": "^22.19.0",
+    "eslint": "^9.39.1",
+    "typescript": "~5.9.3",
+    "typescript-eslint": "^8.48.0",
+    "vitest": "^3.2.4"
+  }
+}

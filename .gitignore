@@ -1,0 +1,8 @@
+node_modules/
+dist/
+coverage/
+.prompt-diff/
+*.log
+.env
+.env.*
+.DS_Store
