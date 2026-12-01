@@ -1,4 +1,4 @@
-import { mkdir, writeFile, access } from "node:fs/promises";
+import { access, appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 /** Starter files written by `prompt-diff init`. Uses the mock provider so it runs with no API key. */
@@ -46,6 +46,8 @@ cases:
 `,
   "prompt-diff.fixtures.yaml": `# Canned responses for the mock provider (no network, no keys).
 responses:
+  - match: { contains: "three bullet points", case: refund-email }
+    output: "- Charged twice for order 1182\\n- Duplicate charge on the card\\n- Wants the extra charge reversed"
   - match: { prompt: summarize, case: refund-email }
     output: "The customer was charged twice for order 1182 and asks for a refund of the duplicate charge."
 default: echo
@@ -67,6 +69,13 @@ export async function initProject(root: string, force = false): Promise<string[]
     await mkdir(dirname(p), { recursive: true });
     await writeFile(p, content);
     written.push(rel);
+  }
+  // Keep the cache and reports out of git.
+  const gi = join(root, ".gitignore");
+  const current = await readFile(gi, "utf8").catch(() => "");
+  if (!current.split(/\r?\n/).some((l) => l.trim() === ".prompt-diff/" || l.trim() === ".prompt-diff")) {
+    await appendFile(gi, `${current && !current.endsWith("\n") ? "\n" : ""}.prompt-diff/\n`);
+    written.push(".gitignore (added .prompt-diff/)");
   }
   return written;
 }

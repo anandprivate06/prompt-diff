@@ -214,6 +214,13 @@ export async function run(opts: RunOptions): Promise<RunResult> {
   }
   for (const [name, b] of base ?? []) if (!head.has(name)) prompts[name] = { path: b.path, status: "removed" };
 
+  // Create every provider we will need up front so config/fixture problems fail the run
+  // (exit 2) instead of showing up as per-case errors.
+  const needed = new Set<string>([defaultProvider]);
+  for (const t of [...head.values(), ...(base?.values() ?? [])]) if (t.provider) needed.add(t.provider);
+  if (cfg.judge?.provider) needed.add(cfg.judge.provider);
+  for (const name of needed) await getProvider(name);
+
   let cases = await loadCases(root, cfg);
   if (opts.filter) cases = cases.filter((c) => c.prompt.includes(opts.filter as string));
   for (const c of cases) {

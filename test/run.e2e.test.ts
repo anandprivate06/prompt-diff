@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { main } from "../src/cli.js";
@@ -200,6 +200,10 @@ describe("run --base (mock provider, temp git repo)", () => {
     await expect(runWith(undefined, "does-not-exist")).rejects.toThrow(/git rev-parse failed|invalid/);
     repo.write({ "cases/bad.yaml": "prompt: ghost\ncases: [{ name: x }]\n" });
     await expect(runWith()).rejects.toThrow(/unknown prompt "ghost"/);
+    repo.remove("cases/bad.yaml");
+    // broken fixtures are a configuration error for the whole run, not per-case errors
+    repo.write({ "fixtures.yaml": 'responses:\n  - output: "unterminated\n' });
+    await expect(runWith()).rejects.toThrow();
   });
 });
 
@@ -257,6 +261,14 @@ describe("cli", () => {
       expect(await main(["init"], fresh.dir)).toBe(0);
       fresh.commit("init");
       expect(await main(["run", "--base", "HEAD", "--quiet"], fresh.dir)).toBe(0);
+      expect(err).toMatch(/1 cases, 0 regressed, 0 fixed, 0 errors/);
+      // README quickstart: switch to bullet points -> the refund case regresses
+      const p = join(fresh.dir, "prompts/summarize.md");
+      writeFileSync(p, readFileSync(p, "utf8").replace("one sentence", "three bullet points"));
+      expect(await main(["run", "--base", "HEAD"], fresh.dir)).toBe(1);
+      expect(out).toContain("🔴 regressed");
+      expect(out).toContain("+- Charged twice for order 1182");
+      expect(readFileSync(join(fresh.dir, ".gitignore"), "utf8")).toContain(".prompt-diff/");
       expect(await main(["init"], fresh.dir)).toBe(0);
       expect(out).toContain("Nothing to do");
     } finally {
