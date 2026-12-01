@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { showFile } from "./git.js";
 import { parse as parseYaml } from "yaml";
 import { AnthropicProvider, type AnthropicConfig } from "./providers/anthropic.js";
 import type { HttpOptions } from "./providers/http.js";
@@ -70,7 +71,83 @@ export function safeRelPath(p: string, field: string): string {
   return norm.split(sep).join("/") || ".";
 }
 
-export function parseConfig(raw: unknown): Config {
+/** Hosts provider `baseUrl`s may point at without extra configuration. */
+export const DEFAULT_ALLOWED_HOSTS = ["api.openai.com", "api.anthropic.com"];
+
+/** Env var names a config may name in `apiKeyEnv`. Anything else (e.g. GITHUB_TOKEN) is refused. */
+export const API_KEY_ENV_PATTERN = /^[A-Z0-9_]*_API_KEY$/;
+
+const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
+
+export interface ParseConfigOptions {
+  /**
+   * Extra hosts provider `baseUrl`s may use, from a trusted source (CLI `--allow-host`
+   * or the `PROMPT_DIFF_ALLOWED_HOSTS` env var), never from the config file itself.
+   */
+  allowedHosts?: string[];
+}
+
+/** Parse `PROMPT_DIFF_ALLOWED_HOSTS` (comma or whitespace separated). */
+export function allowedHostsFromEnv(env: NodeJS.ProcessEnv): string[] {
+  return (env.PROMPT_DIFF_ALLOWED_HOSTS ?? "")
+    .split(/[\s,]+/)
+    .map((h) => h.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+/**
+ * Provider endpoints receive API keys, so a config must not be able to send them
+ * anywhere it likes. `baseUrl` must be https on an allowed host; plain http is
+ * accepted only for loopback hosts that are explicitly allowed (local model servers).
+ */
+export function validateBaseUrl(url: unknown, field: string, allowedHosts: string[]): string {
+  if (typeof url !== "string") throw new ConfigError(`${field} must be a string`);
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    throw new ConfigError(`${field} is not a valid URL`);
+  }
+  if (u.username || u.password) throw new ConfigError(`${field} must not contain credentials`);
+  const host = u.hostname.toLowerCase();
+  const allowed = new Set([...DEFAULT_ALLOWED_HOSTS, ...allowedHosts.map((h) => h.toLowerCase())]);
+  if (!allowed.has(host)) {
+    throw new ConfigError(
+      `${field}: host "${host}" is not allowed. Allow it with --allow-host ${host} or PROMPT_DIFF_ALLOWED_HOSTS (never from the config file).`,
+    );
+  }
+  if (u.protocol !== "https:" && !(u.protocol === "http:" && LOOPBACK.has(host))) {
+    throw new ConfigError(`${field} must use https (plain http is only allowed for localhost)`);
+  }
+  return url;
+}
+
+function validateProvider(name: string, p: Record<string, unknown>, allowedHosts: string[]): ProviderConfig {
+  const where = `providers.${name}`;
+  for (const k of ["apiKey", "api_key", "key", "token"]) {
+    if (k in p) throw new ConfigError(`${where}.${k}: do not put keys in config; use apiKeyEnv`);
+  }
+  if (p.type === "mock") {
+    if (p.fixtures !== undefined) safeRelPath(p.fixtures as string, `${where}.fixtures`);
+    return { type: "mock", fixtures: p.fixtures as string | undefined };
+  }
+  if (p.baseUrl !== undefined) validateBaseUrl(p.baseUrl, `${where}.baseUrl`, allowedHosts);
+  if (p.apiKeyEnv !== undefined) {
+    if (typeof p.apiKeyEnv !== "string" || (p.apiKeyEnv !== "" && !API_KEY_ENV_PATTERN.test(p.apiKeyEnv))) {
+      throw new ConfigError(`${where}.apiKeyEnv must be empty or match ${API_KEY_ENV_PATTERN} (e.g. OPENAI_API_KEY)`);
+    }
+    if (p.apiKeyEnv === "" && p.type === "anthropic") throw new ConfigError(`${where}.apiKeyEnv cannot be empty`);
+  }
+  if (p.headers !== undefined) {
+    if (!isRecord(p.headers) || !Object.values(p.headers).every((v) => typeof v === "string")) {
+      throw new ConfigError(`${where}.headers must map header names to strings`);
+    }
+  }
+  if (p.version !== undefined && typeof p.version !== "string") throw new ConfigError(`${where}.version must be a string`);
+  return p as unknown as ProviderConfig;
+}
+
+export function parseConfig(raw: unknown, opts: ParseConfigOptions = {}): Config {
   const cfg = defaultConfig();
   if (raw === null || raw === undefined) return cfg;
   if (!isRecord(raw)) throw new ConfigError("config must be a mapping");
@@ -90,16 +167,18 @@ export function parseConfig(raw: unknown): Config {
       if (!isRecord(p) || !["openai", "anthropic", "mock"].includes(p.type as string)) {
         throw new ConfigError(`providers.${name}.type must be one of openai, anthropic, mock`);
       }
-      for (const k of ["apiKey", "api_key", "key"]) {
-        if (k in p) throw new ConfigError(`providers.${name}.${k}: do not put keys in config; use apiKeyEnv`);
-      }
-      cfg.providers[name] = p as unknown as ProviderConfig;
+      cfg.providers[name] = validateProvider(name, p, opts.allowedHosts ?? []);
     }
   }
   if (!cfg.providers[cfg.provider]) throw new ConfigError(`provider "${cfg.provider}" is not defined`);
   if (raw.judge !== undefined) {
     if (!isRecord(raw.judge)) throw new ConfigError("judge must be a mapping");
-    cfg.judge = { provider: raw.judge.provider as string | undefined, model: raw.judge.model as string | undefined };
+    const jp = raw.judge.provider;
+    if (jp !== undefined && (typeof jp !== "string" || !cfg.providers[jp])) {
+      throw new ConfigError(`judge.provider must name a defined provider`);
+    }
+    if (raw.judge.model !== undefined && typeof raw.judge.model !== "string") throw new ConfigError("judge.model must be a string");
+    cfg.judge = { provider: jp as string | undefined, model: raw.judge.model as string | undefined };
   }
   if (raw.pricing !== undefined) cfg.pricing = safeRelPath(raw.pricing as string, "pricing");
   if (raw.cache !== undefined) {
@@ -123,24 +202,48 @@ export function parseConfig(raw: unknown): Config {
   return cfg;
 }
 
+export interface LoadConfigOptions extends ParseConfigOptions {
+  /**
+   * Read the config as it exists at this git ref (via `git show`) instead of
+   * the working tree. Used with `run --base` so a pull request cannot change
+   * provider endpoints or key env vars for its own run. An explicit config path
+   * outside the repo is always read from disk (it is not part of the PR).
+   */
+  ref?: string;
+}
+
+function parseText(text: string, file: string, name: string, opts: ParseConfigOptions): Config {
+  try {
+    return parseConfig(file.endsWith(".json") ? JSON.parse(text) : parseYaml(text), opts);
+  } catch (err) {
+    throw new ConfigError(`${name}: ${err instanceof ConfigError ? err.message : (err as Error).message}`);
+  }
+}
+
 /** Load the config from `explicitPath` or the first default config file found in `root`. */
-export async function loadConfig(root: string, explicitPath?: string): Promise<Config> {
+export async function loadConfig(root: string, explicitPath?: string, opts: LoadConfigOptions = {}): Promise<Config> {
   const candidates = explicitPath ? [explicitPath] : CONFIG_FILES;
   for (const c of candidates) {
-    const p = isAbsolute(c) ? c : join(root, c);
+    const abs = isAbsolute(c) ? c : resolve(root, c);
+    const rel = relative(root, abs);
+    const insideRepo = rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
     let text: string;
-    try {
-      text = await readFile(p, "utf8");
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === "ENOENT" && !explicitPath) continue;
-      throw new ConfigError(`cannot read config ${c}: ${(err as Error).message}`);
+    if (opts.ref !== undefined && insideRepo) {
+      try {
+        text = await showFile(root, opts.ref, rel.split(sep).join("/"));
+      } catch (err) {
+        if (!explicitPath) continue;
+        throw new ConfigError(`cannot read config ${c} at ${opts.ref}: ${(err as Error).message}`);
+      }
+    } else {
+      try {
+        text = await readFile(abs, "utf8");
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === "ENOENT" && !explicitPath) continue;
+        throw new ConfigError(`cannot read config ${c}: ${(err as Error).message}`);
+      }
     }
-    try {
-      return parseConfig(p.endsWith(".json") ? JSON.parse(text) : parseYaml(text));
-    } catch (err) {
-      if (err instanceof ConfigError) throw new ConfigError(`${c}: ${err.message}`);
-      throw new ConfigError(`${c}: ${(err as Error).message}`);
-    }
+    return parseText(text, c, opts.ref !== undefined && insideRepo ? `${c} (at ${opts.ref})` : c, opts);
   }
   return defaultConfig();
 }

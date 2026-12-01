@@ -1,0 +1,132 @@
+name: prompt-diff
+description: Run prompt regression tests against the PR base and post a side-by-side diff report as a PR comment.
+author: Anand Mishra
+branding:
+  icon: git-pull-request
+  color: purple
+
+# Required workflow permissions (set them in the calling workflow):
+#   permissions:
+#     contents: read          # checkout and `git show` of the base ref
+#     pull-requests: write    # create/update the report comment
+# Check out with `fetch-depth: 0` (or at least fetch the base ref) so `git show <base>:<path>` works.
+# Provider keys must be passed as env vars from secrets (e.g. OPENAI_API_KEY). Secrets are not
+# available to workflows triggered by PRs from forks; use the mock provider or skip in that case.
+#
+# SECURITY: use the `pull_request` trigger. Never run this on `pull_request_target` (or any trigger
+# that combines secrets with checked-out PR code) for untrusted PRs. As defence in depth the config
+# (providers, baseUrl, apiKeyEnv) is read from the base ref, provider hosts must be on an allowlist
+# (api.openai.com, api.anthropic.com, plus `allowed-hosts`), and apiKeyEnv must match *_API_KEY.
+
+inputs:
+  base:
+    description: Git ref or SHA to compare against. Defaults to the PR base SHA.
+    required: false
+    default: ""
+  working-directory:
+    description: Directory inside the repo to run in.
+    required: false
+    default: "."
+  config:
+    description: Path to the config file (relative to the repo root).
+    required: false
+    default: ""
+  allowed-hosts:
+    description: Extra provider baseUrl hosts to allow, comma separated (e.g. "api.groq.com").
+    required: false
+    default: ""
+  fail-on:
+    description: "regression (default) | any | never"
+    required: false
+    default: regression
+  comment:
+    description: Post or update the Markdown report as a PR comment ("true"/"false").
+    required: false
+    default: "true"
+  cache:
+    description: Restore/save the response cache with actions/cache ("true"/"false").
+    required: false
+    default: "true"
+  github-token:
+    description: Token used to post the comment. Needs pull-requests write permission.
+    required: false
+    default: ${{ github.token }}
+  node-version:
+    description: Node.js version used to run prompt-diff.
+    required: false
+    default: "22"
+
+outputs:
+  exit-code:
+    description: "prompt-diff exit code (0 ok, 1 failing per fail-on, 2 error)"
+    value: ${{ steps.run.outputs.exit-code }}
+  report-path:
+    description: Path to the Markdown report.
+    value: ${{ steps.run.outputs.report-path }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: ${{ inputs.node-version }}
+
+    - name: Build prompt-diff
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      run: |
+        npm ci --no-audit --no-fund --loglevel=error
+        npm run build --silent
+
+    - name: Restore response cache
+      if: inputs.cache == 'true'
+      uses: actions/cache@v4
+      with:
+        path: ${{ inputs.working-directory }}/.prompt-diff/cache
+        key: prompt-diff-${{ github.event.pull_request.number || github.ref_name }}-${{ github.sha }}
+        restore-keys: |
+          prompt-diff-${{ github.event.pull_request.number || github.ref_name }}-
+          prompt-diff-
+
+    - name: Run prompt-diff
+      id: run
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        PD_BASE: ${{ inputs.base || github.event.pull_request.base.sha }}
+        PD_CONFIG: ${{ inputs.config }}
+        PD_FAIL_ON: ${{ inputs.fail-on }}
+        PROMPT_DIFF_ALLOWED_HOSTS: ${{ inputs.allowed-hosts }}
+        PD_CLI: ${{ github.action_path }}/dist/cli.js
+      run: |
+        if [ -z "$PD_BASE" ]; then
+          echo "::error::No base ref: set the 'base' input or run on pull_request events."
+          exit 2
+        fi
+        args=(run --base "$PD_BASE" --fail-on "$PD_FAIL_ON" --quiet)
+        if [ -n "$PD_CONFIG" ]; then args+=(--config "$PD_CONFIG"); fi
+        set +e
+        node "$PD_CLI" "${args[@]}"
+        code=$?
+        set -e
+        echo "exit-code=$code" >> "$GITHUB_OUTPUT"
+        echo "report-path=$(pwd)/.prompt-diff/report.md" >> "$GITHUB_OUTPUT"
+        if [ -f .prompt-diff/report.md ]; then cat .prompt-diff/report.md >> "$GITHUB_STEP_SUMMARY"; fi
+
+    - name: Post PR comment
+      if: inputs.comment == 'true' && github.event.pull_request.number && steps.run.outputs.exit-code != '2'
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        PD_CLI: ${{ github.action_path }}/dist/cli.js
+        PD_PR: ${{ github.event.pull_request.number }}
+      run: |
+        node "$PD_CLI" comment --file .prompt-diff/report.md --pr "$PD_PR" \
+          || echo "::warning::Could not post the PR comment (fork PRs get a read-only token). The report is in the job summary."
+
+    - name: Set result
+      shell: bash
+      env:
+        PD_CODE: ${{ steps.run.outputs.exit-code }}
+      run: exit "${PD_CODE:-2}"

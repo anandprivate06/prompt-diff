@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 import { readFileSync, realpathSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { loadConfig } from "./config.js";
-import { repoRoot } from "./git.js";
+import { allowedHostsFromEnv, loadConfig } from "./config.js";
+import { repoRoot, resolveRef } from "./git.js";
+import { prNumberFromEvent, upsertPrComment } from "./github.js";
 import { initProject } from "./init.js";
 import { type FailOn, shouldFail, summarize, toJsonReport, toMarkdown } from "./report.js";
 import { run } from "./runner.js";
@@ -16,17 +17,29 @@ Usage:
   prompt-diff run --base <git-ref> [options]   Compare prompts at <git-ref> with the working tree
   prompt-diff test [options]                   Run cases against the working tree only
   prompt-diff init [--force]                   Write a starter config, prompt, case and mock fixtures
+  prompt-diff comment [--file <md>] [--pr <n>] Post/update the report as a PR comment (GitHub Actions)
   prompt-diff --help | --version
 
 Options (run/test):
   --base <ref>          Git ref to compare against (run only; e.g. origin/main, HEAD~1)
   --config <path>       Config file (default: prompt-diff.config.yaml in the repo root)
+  --config-from <side>  base (default for run) | head. With base, the config (providers,
+                        endpoints, key env vars) is read from the --base ref, so a PR cannot
+                        change where keys are sent. Config paths outside the repo are read from disk.
+  --allow-host <host>   Allow a provider baseUrl host (repeatable). Also PROMPT_DIFF_ALLOWED_HOSTS.
+                        api.openai.com and api.anthropic.com are always allowed.
   --provider <name>     Override the default provider for this run
   --filter <text>       Only run prompts whose name contains <text>
   --out-dir <dir>       Where to write report.md and report.json (default: .prompt-diff)
   --no-cache            Do not read or write the response cache
   --fail-on <mode>      regression (default) | any | never
   --quiet               Do not print the Markdown report to stdout
+
+Options (comment):
+  --file <path>         Markdown report (default: .prompt-diff/report.md)
+  --pr <number>         PR number (default: from GITHUB_EVENT_PATH)
+  --repo <owner/repo>   Repository (default: GITHUB_REPOSITORY)
+  Needs GITHUB_TOKEN with pull-requests: write.
 
 Exit codes: 0 ok, 1 failing per --fail-on, 2 usage or configuration error.
 Keys are read from env vars named in the config (e.g. OPENAI_API_KEY, ANTHROPIC_API_KEY).
@@ -46,6 +59,8 @@ export async function main(argv: string[], cwd = process.cwd()): Promise<number>
       options: {
         base: { type: "string" },
         config: { type: "string" },
+        "config-from": { type: "string" },
+        "allow-host": { type: "string", multiple: true },
         provider: { type: "string" },
         filter: { type: "string" },
         "out-dir": { type: "string" },
@@ -53,6 +68,9 @@ export async function main(argv: string[], cwd = process.cwd()): Promise<number>
         "fail-on": { type: "string" },
         quiet: { type: "boolean" },
         force: { type: "boolean" },
+        file: { type: "string" },
+        pr: { type: "string" },
+        repo: { type: "string" },
         help: { type: "boolean", short: "h" },
         version: { type: "boolean", short: "v" },
       },
@@ -82,6 +100,21 @@ export async function main(argv: string[], cwd = process.cwd()): Promise<number>
       );
       return 0;
     }
+    if (cmd === "comment") {
+      const env = process.env;
+      const token = env.GITHUB_TOKEN;
+      const repo = values.repo ?? env.GITHUB_REPOSITORY;
+      const pr = values.pr !== undefined ? Number(values.pr) : await prNumberFromEvent(env.GITHUB_EVENT_PATH);
+      if (!token || !repo || !pr) {
+        process.stderr.write("comment needs GITHUB_TOKEN, a repo (--repo or GITHUB_REPOSITORY) and a PR (--pr or a pull_request event)\n");
+        return 2;
+      }
+      const file = values.file ?? join(cwd, ".prompt-diff", "report.md");
+      const body = await readFile(isAbsolute(file) ? file : join(cwd, file), "utf8");
+      const res = await upsertPrComment({ repo, pr, token, apiUrl: env.GITHUB_API_URL }, body);
+      process.stderr.write(`prompt-diff: ${res.action} comment ${res.id} on ${repo}#${pr}\n`);
+      return 0;
+    }
     if (cmd !== "run" && cmd !== "test") {
       process.stderr.write(`unknown command "${cmd}"\n\n${HELP}`);
       return 2;
@@ -95,8 +128,21 @@ export async function main(argv: string[], cwd = process.cwd()): Promise<number>
       process.stderr.write(`--fail-on must be regression, any or never\n`);
       return 2;
     }
+    const configFrom = values["config-from"] ?? (cmd === "run" ? "base" : "head");
+    if (configFrom !== "base" && configFrom !== "head") {
+      process.stderr.write("--config-from must be base or head\n");
+      return 2;
+    }
+    if (cmd === "test" && configFrom === "base") {
+      process.stderr.write("--config-from base needs `run --base <ref>`\n");
+      return 2;
+    }
     const root = await repoRoot(cwd).catch(() => cwd);
-    const config = await loadConfig(root, values.config);
+    const allowedHosts = [...allowedHostsFromEnv(process.env), ...(values["allow-host"] ?? [])];
+    const config = await loadConfig(root, values.config, {
+      allowedHosts,
+      ref: configFrom === "base" ? await resolveRef(root, values.base as string) : undefined,
+    });
     const result = await run({
       root,
       config,
