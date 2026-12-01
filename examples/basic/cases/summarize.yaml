@@ -1,0 +1,20 @@
+prompt: summarize
+defaults:
+  assert:
+    - max-length: 300
+    - not-contains: "As an AI"
+cases:
+  - name: double-charge
+    vars:
+      ticket: "I was charged twice for order 1182. Please refund the duplicate charge."
+    assert:
+      - contains: refund
+        ignoreCase: true
+  - name: late-package
+    vars:
+      ticket: "My package was due Monday and still hasn't arrived. Can you send tracking?"
+    assert:
+      - regex: "track"
+        flags: i
+      - llm-judge:
+          rubric: "The summary states that the customer wants tracking information."

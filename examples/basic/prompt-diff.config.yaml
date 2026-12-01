@@ -1,0 +1,12 @@
+# Example config: uses the mock provider so it runs offline with no keys.
+promptsDir: prompts
+casesDir: cases
+provider: mock
+providers:
+  mock:
+    type: mock
+    fixtures: prompt-diff.fixtures.yaml
+  # Real providers (keys from env vars; hosts must be allowlisted):
+  # openai: { type: openai, apiKeyEnv: OPENAI_API_KEY }
+  # anthropic: { type: anthropic, apiKeyEnv: ANTHROPIC_API_KEY }
+pricing: pricing.example.yaml

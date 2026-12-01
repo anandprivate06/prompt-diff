@@ -1,0 +1,22 @@
+# Canned responses so the example runs offline. Entries are tried in order.
+responses:
+  # LLM-judge calls (side: judge) first, so they don't hit the substring rules below.
+  - match: { side: judge, contains: "racking" }
+    output: '{"pass": true, "score": 1, "reason": "Mentions tracking."}'
+  - match: { side: judge }
+    output: '{"pass": false, "score": 0, "reason": "Does not mention tracking."}'
+
+  # v1 prompt ("one sentence")
+  - match: { contains: "in one sentence", case: double-charge }
+    output: "The customer was charged twice for order 1182 and wants a refund of the duplicate charge."
+  - match: { contains: "in one sentence", case: late-package }
+    output: "The customer's package is late and they want tracking details."
+
+  # v2 prompt ("three short bullet points")
+  - match: { contains: "bullet points", case: double-charge }
+    output: "- Charged twice for order 1182\n- Duplicate charge on card\n- Wants the extra charge reversed"
+  - match: { contains: "bullet points", case: late-package }
+    output: "- Package due Monday\n- Not delivered yet\n- Asks for tracking number"
+
+  - match: { prompt: triage }
+    output: '{"category": "billing", "urgent": false}'

@@ -1,0 +1,12 @@
+prompt: triage
+cases:
+  - name: billing
+    vars: { ticket: "Charged twice for order 1182" }
+    assert:
+      - json-schema:
+          type: object
+          required: [category, urgent]
+          additionalProperties: false
+          properties:
+            category: { enum: [billing, shipping, other] }
+            urgent: { type: boolean }

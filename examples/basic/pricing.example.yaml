@@ -1,0 +1,8 @@
+# ILLUSTRATIVE NUMBERS for the fake "demo-model" used by the mock provider.
+# They are not real prices. For real models, copy current prices from your
+# vendor's pricing page and update source/as_of; prices change often.
+source: "illustrative example values, not real vendor prices"
+as_of: "2026-12-01"
+currency: USD
+models:
+  demo-model: { input_per_mtok: 1.0, output_per_mtok: 4.0 }
