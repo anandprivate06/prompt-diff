@@ -22,3 +22,4 @@ export { OpenAICompatibleProvider } from "./providers/openai.js";
 export { AnthropicProvider } from "./providers/anthropic.js";
 export { ProviderError, type FetchLike } from "./providers/http.js";
 export { initProject } from "./init.js";
+export { upsertPrComment, prNumberFromEvent, type CommentTarget } from "./github.js";
