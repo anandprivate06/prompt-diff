@@ -2,7 +2,7 @@
 
 **See what your prompt change actually does before you merge it.** prompt-diff runs your test cases against the prompts at a git base ref *and* in your working tree, then reports assertion pass/fail changes, output text diffs, and token/cost deltas side by side, locally or as a PR comment.
 
-> Package name `prompt-diff`: npm name availability is `[to verify before publishing]`. Not yet published.
+> Not yet published to npm; install from GitHub as shown below. The npm package name will be confirmed at the first release.
 
 ## Why
 
@@ -16,10 +16,8 @@ Prompts are code, but reviewing a prompt diff tells you almost nothing about how
 ## Install
 
 ```bash
-npm install --save-dev prompt-diff   # requires Node.js >= 20
+npm install --save-dev github:anandprivate06/prompt-diff   # requires Node.js >= 20; builds on install
 ```
-
-Until it is published, clone this repo and run `npm ci && npm run build && npm link`.
 
 ## 60-second quickstart
 
@@ -193,7 +191,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0  # the base commit must be available
-      - uses: anandprivate06/prompt-diff@v0   # [TBD: repo path once published]
+      - uses: anandprivate06/prompt-diff@v0   # or pin a commit SHA
         with:
           fail-on: regression
           # allowed-hosts: api.groq.com
