@@ -6,7 +6,7 @@ Only the latest released minor version receives security fixes (currently 0.1.x)
 
 ## Reporting a vulnerability
 
-Please do **not** open a public issue. Use GitHub's private vulnerability reporting ("Security" tab → "Report a vulnerability") on this repository, or contact the maintainer at `[TBD]`. Include steps to reproduce and the impact. We aim to acknowledge reports within 7 days.
+Please do **not** open a public issue. Use GitHub's private vulnerability reporting ("Security" tab → "Report a vulnerability") on this repository, or contact the maintainer at hello@vexlari.tech. Include steps to reproduce and the impact. We aim to acknowledge reports within 7 days.
 
 ## Threat model and data handling
 
